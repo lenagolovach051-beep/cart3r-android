@@ -10,581 +10,667 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-private const val BASE_URL = "http://127.0.0.1:3000"
+private val Bg = Color(0xFF17212B)
+private val Header = Color(0xFF242F3D)
+private val Incoming = Color(0xFF182533)
+private val Outgoing = Color(0xFF2B5278)
+private val Accent = Color(0xFF5288C1)
+private val MainText = Color(0xFFE6EAF0)
+private val Muted = Color(0xFF8A9AA9)
 
-private object Api {
-    fun call(
-        path: String,
-        method: String = "GET",
-        token: String? = null,
-        body: JSONObject? = null
-    ): JSONObject {
-        val connection = (URL(BASE_URL + path).openConnection() as HttpURLConnection)
-        connection.requestMethod = method
-        connection.connectTimeout = 10000
-        connection.readTimeout = 10000
-        connection.setRequestProperty("Accept", "application/json")
-        if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
-        if (body != null) {
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.outputStream.use { it.write(body.toString().toByteArray()) }
-        }
-        return try {
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() } ?: "{}"
-            val result = JSONObject(text)
-            if (code !in 200..299) {
-                throw Exception(result.optString("error", "Ошибка сервера: $code"))
-            }
-            result
-        } finally {
-            connection.disconnect()
-        }
-    }
-}
+private const val API = "http://127.0.0.1:3000"
 
-private data class ChatItem(
+data class ChatItem(
     val id: String,
     val title: String,
-    val type: String
+    val preview: String = "Нет сообщений",
+    val time: String = "",
+    val type: String = "direct"
 )
 
-private data class MessageItem(
+data class ChatMessage(
     val id: String,
-    val sender: String,
+    val senderId: String,
     val text: String,
-    val mine: Boolean
+    val time: String
 )
 
-private val Background = Color(0xFF101820)
-private val Panel = Color(0xFF17232E)
-private val Blue = Color(0xFF2698E8)
-private val TextMain = Color(0xFFEAF2F8)
-private val TextMuted = Color(0xFF91A4B5)
+data class FoundUser(
+    val id: String,
+    val username: String,
+    val displayName: String
+)
+
+private fun apiRequest(
+    method: String,
+    endpoint: String,
+    token: String? = null,
+    body: JSONObject? = null
+): JSONObject {
+    val connection = URL(API + endpoint).openConnection() as HttpURLConnection
+    connection.requestMethod = method
+    connection.connectTimeout = 10000
+    connection.readTimeout = 10000
+    connection.setRequestProperty("Accept", "application/json")
+    if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
+    if (body != null) {
+        connection.doOutput = true
+        connection.setRequestProperty("Content-Type", "application/json")
+        connection.outputStream.use { it.write(body.toString().toByteArray()) }
+    }
+    val code = connection.responseCode
+    val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+    val response = stream?.bufferedReader()?.use { it.readText() } ?: "{}"
+    connection.disconnect()
+    val json = JSONObject(response)
+    if (code !in 200..299) {
+        throw Exception(json.optString("error", "Ошибка сервера: $code"))
+    }
+    return json
+}
+
+private fun prettyTime(value: String): String {
+    return try {
+        val date = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.getDefault()).parse(
+            value.substringBefore(".").removeSuffix("Z")
+        )
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(date ?: Date())
+    } catch (_: Exception) {
+        ""
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prefs = getSharedPreferences("cart3r", MODE_PRIVATE)
+        window.statusBarColor = android.graphics.Color.rgb(36, 47, 61)
+        window.navigationBarColor = android.graphics.Color.rgb(23, 33, 43)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Blue,
-                    background = Background,
-                    surface = Panel,
-                    onBackground = TextMain,
-                    onSurface = TextMain
+                    primary = Accent,
+                    background = Bg,
+                    surface = Header,
+                    onBackground = MainText,
+                    onSurface = MainText
                 )
             ) {
-                MessengerApp(
-                    savedToken = prefs.getString("token", "") ?: "",
-                    onSaveToken = { prefs.edit().putString("token", it).apply() }
-                )
+                MessengerApp()
             }
         }
     }
 }
 
 @Composable
-private fun MessengerApp(
-    savedToken: String,
-    onSaveToken: (String) -> Unit
-) {
-    var token by remember { mutableStateOf(savedToken) }
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var displayName by remember { mutableStateOf("") }
-    var registering by remember { mutableStateOf(false) }
-    var chats by remember { mutableStateOf(listOf<ChatItem>()) }
-    var messages by remember { mutableStateOf(listOf<MessageItem>()) }
-    var selected by remember { mutableStateOf<ChatItem?>(null) }
-    var search by remember { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf(JSONArray()) }
-    var messageText by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(false) }
+private fun MessengerApp() {
     val scope = rememberCoroutineScope()
+    var token by remember { mutableStateOf<String?>(null) }
+    var myId by remember { mutableStateOf("") }
+    var myName by remember { mutableStateOf("") }
+    var chats by remember { mutableStateOf(listOf<ChatItem>()) }
+    var selected by remember { mutableStateOf<ChatItem?>(null) }
+    var messages by remember { mutableStateOf(listOf<ChatMessage>()) }
+    var input by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchText by remember { mutableStateOf("") }
+    var foundUsers by remember { mutableStateOf(listOf<FoundUser>()) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var registerMode by remember { mutableStateOf(false) }
 
-    fun runTask(action: suspend () -> Unit) {
+    fun loadChats(currentToken: String) {
         scope.launch {
-            loading = true
             try {
-                action()
-            } catch (e: Exception) {
-                status = e.message ?: "Неизвестная ошибка"
-            } finally {
-                loading = false
-            }
-        }
-    }
-
-    fun loadChats() {
-        runTask {
-            val result = withContext(Dispatchers.IO) {
-                Api.call("/api/conversations", token = token)
-            }
-            val array = result.optJSONArray("conversations") ?: JSONArray()
-            chats = (0 until array.length()).mapNotNull { i ->
-                val item = array.optJSONObject(i) ?: return@mapNotNull null
-                ChatItem(
-                    item.optString("id"),
-                    item.optString("title").ifBlank {
+                val result = withContext(Dispatchers.IO) {
+                    apiRequest("GET", "/api/conversations", currentToken)
+                }
+                val array = result.optJSONArray("conversations") ?: JSONArray()
+                val list = mutableListOf<ChatItem>()
+                for (i in 0 until array.length()) {
+                    val item = array.getJSONObject(i)
+                    val id = item.optString("id")
+                    val title = item.optString("title").ifBlank {
                         if (item.optString("type") == "group") "Группа" else "Личный чат"
-                    },
-                    item.optString("type")
-                )
+                    }
+                    var preview = "Нет сообщений"
+                    var time = ""
+                    try {
+                        val response = withContext(Dispatchers.IO) {
+                            apiRequest("GET", "/api/conversations/$id/messages?limit=1", currentToken)
+                        }
+                        val msgs = response.optJSONArray("messages") ?: JSONArray()
+                        if (msgs.length() > 0) {
+                            val last = msgs.getJSONObject(msgs.length() - 1)
+                            preview = last.optString("text").ifBlank { "Медиафайл" }
+                            time = prettyTime(last.optString("createdAt"))
+                        }
+                    } catch (_: Exception) {}
+                    list.add(ChatItem(id, title, preview, time, item.optString("type")))
+                }
+                chats = list
+            } catch (e: Exception) {
+                error = e.message ?: "Не удалось загрузить чаты"
             }
-            status = ""
         }
     }
 
     fun loadMessages(chat: ChatItem) {
-        runTask {
-            val result = withContext(Dispatchers.IO) {
-                Api.call("/api/conversations/${chat.id}/messages", token = token)
-            }
-            val array = result.optJSONArray("messages") ?: JSONArray()
-            messages = (0 until array.length()).mapNotNull { i ->
-                val item = array.optJSONObject(i) ?: return@mapNotNull null
-                MessageItem(
-                    item.optString("id"),
-                    item.optString("displayName").ifBlank { item.optString("username") },
-                    item.optString("text"),
-                    item.optString("senderId") == currentUserId
-                )
+        val currentToken = token ?: return
+        scope.launch {
+            try {
+                val response = withContext(Dispatchers.IO) {
+                    apiRequest("GET", "/api/conversations/${chat.id}/messages", currentToken)
+                }
+                val array = response.optJSONArray("messages") ?: JSONArray()
+                messages = (0 until array.length()).map { i ->
+                    val m = array.getJSONObject(i)
+                    ChatMessage(
+                        m.optString("id"),
+                        m.optString("senderId"),
+                        m.optString("text"),
+                        prettyTime(m.optString("createdAt"))
+                    )
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "Ошибка загрузки сообщений"
             }
         }
     }
 
-    LaunchedEffect(token) {
-        if (token.isNotBlank()) {
-            while (true) {
-                try {
-                    val result = withContext(Dispatchers.IO) {
-                        Api.call("/api/conversations", token = token)
-                    }
-                    val array = result.optJSONArray("conversations") ?: JSONArray()
-                    chats = (0 until array.length()).mapNotNull { i ->
-                        val item = array.optJSONObject(i) ?: return@mapNotNull null
-                        ChatItem(
-                            item.optString("id"),
-                            item.optString("title").ifBlank {
-                                if (item.optString("type") == "group") "Группа" else "Личный чат"
-                            },
-                            item.optString("type")
-                        )
-                    }
-                    selected?.let { chat ->
-                        val msgResult = withContext(Dispatchers.IO) {
-                            Api.call("/api/conversations/${chat.id}/messages", token = token)
-                        }
-                        val arr = msgResult.optJSONArray("messages") ?: JSONArray()
-                        messages = (0 until arr.length()).mapNotNull { i ->
-                            val item = arr.optJSONObject(i) ?: return@mapNotNull null
-                            MessageItem(
-                                item.optString("id"),
-                                item.optString("displayName").ifBlank { item.optString("username") },
-                                item.optString("text"),
-                                item.optString("senderId") == currentUserId
+    if (token == null) {
+        AuthScreen(
+            registerMode = registerMode,
+            busy = busy,
+            error = error,
+            onModeChange = {
+                registerMode = it
+                error = ""
+            },
+            onSubmit = { username, displayName, password ->
+                busy = true
+                error = ""
+                scope.launch {
+                    try {
+                        val body = JSONObject().put("username", username)
+                            .put("password", password)
+                        if (registerMode) body.put("displayName", displayName)
+                        val result = withContext(Dispatchers.IO) {
+                            apiRequest(
+                                "POST",
+                                if (registerMode) "/api/auth/register" else "/api/auth/login",
+                                body = body
                             )
                         }
-                    }
-                } catch (_: Exception) { }
-                delay(3000)
-            }
-        }
-    }
-
-    Column(
-        Modifier.fillMaxSize().background(Background)
-    ) {
-        if (token.isBlank()) {
-            AuthScreen(
-                username = username,
-                onUsername = { username = it },
-                password = password,
-                onPassword = { password = it },
-                displayName = displayName,
-                onDisplayName = { displayName = it },
-                registering = registering,
-                onToggle = { registering = !registering },
-                loading = loading,
-                status = status,
-                onSubmit = {
-                    runTask {
-                        val body = JSONObject()
-                            .put("username", username.trim())
-                            .put("password", password)
-                        if (registering) body.put("displayName", displayName.ifBlank { username })
-                        val endpoint = if (registering) "/api/auth/register" else "/api/auth/login"
-                        val result = withContext(Dispatchers.IO) {
-                            Api.call(endpoint, "POST", body = body)
-                        }
                         token = result.getString("token")
-                        onSaveToken(token)
-                        currentUserId = result.getJSONObject("user").getString("id")
-                        status = ""
-                    }
-                }
-            )
-        } else if (selected == null) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier.fillMaxWidth().background(Panel).padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        Modifier.size(42.dp).background(Blue, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("C", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 23.sp)
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("CART3R CHAT", fontWeight = FontWeight.Bold, fontSize = 19.sp)
-                        Text("Мессенджер • онлайн", color = TextMuted, fontSize = 12.sp)
-                    }
-                    IconButton(onClick = {
-                        token = ""
-                        onSaveToken("")
-                        selected = null
-                    }) {
-                        Icon(Icons.Default.Logout, contentDescription = "Выйти", tint = TextMuted)
-                    }
-                }
-
-                OutlinedTextField(
-                    value = search,
-                    onValueChange = { search = it },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                    placeholder = { Text("Поиск пользователей") },
-                    singleLine = true,
-                    trailingIcon = {
-                        IconButton(onClick = {
-                            runTask {
-                                val result = withContext(Dispatchers.IO) {
-                                    Api.call(
-                                        "/api/users/search?q=${java.net.URLEncoder.encode(search, "UTF-8")}",
-                                        token = token
-                                    )
-                                }
-                                searchResults = result.optJSONArray("users") ?: JSONArray()
-                            }
-                        }) {
-                            Icon(Icons.Default.Search, contentDescription = "Найти")
-                        }
-                    },
-                    shape = RoundedCornerShape(24.dp)
-                )
-
-                if (searchResults.length() > 0) {
-                    Text("Результаты поиска", Modifier.padding(horizontal = 16.dp), color = Blue)
-                    LazyColumn(Modifier.heightIn(max = 220.dp)) {
-                        items((0 until searchResults.length()).mapNotNull {
-                            searchResults.optJSONObject(it)
-                        }) { user ->
-                            Row(
-                                Modifier.fillMaxWidth().clickable {
-                                    runTask {
-                                        val body = JSONObject()
-                                            .put("type", "direct")
-                                            .put("members", JSONArray().put(user.getString("id")))
-                                        val result = withContext(Dispatchers.IO) {
-                                            Api.call("/api/conversations", "POST", token, body)
-                                        }
-                                        val chatJson = result.getJSONObject("conversation")
-                                        selected = ChatItem(
-                                            chatJson.getString("id"),
-                                            user.optString("displayName"),
-                                            "direct"
-                                        )
-                                        searchResults = JSONArray()
-                                        search = ""
-                                    }
-                                }.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Avatar(user.optString("displayName"))
-                                Spacer(Modifier.width(12.dp))
-                                Column {
-                                    Text(user.optString("displayName"), fontWeight = FontWeight.SemiBold)
-                                    Text("@${user.optString("username")}", color = TextMuted, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Сообщения", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Spacer(Modifier.weight(1f))
-                    Text("${chats.size} чатов", color = TextMuted, fontSize = 12.sp)
-                }
-
-                if (chats.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.Forum, null, tint = TextMuted, modifier = Modifier.size(48.dp))
-                            Spacer(Modifier.height(10.dp))
-                            Text("Пока нет чатов", color = TextMain)
-                            Text("Найди пользователя через поиск выше", color = TextMuted, fontSize = 12.sp)
-                        }
-                    }
-                } else {
-                    LazyColumn {
-                        items(chats) { chat ->
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clickable {
-                                        selected = chat
-                                        loadMessages(chat)
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Avatar(chat.title)
-                                Spacer(Modifier.width(13.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(chat.title, fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        if (chat.type == "group") "Группа" else "Личная переписка",
-                                        color = TextMuted,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                                Icon(Icons.Default.ChevronRight, null, tint = TextMuted)
-                            }
-                            HorizontalDivider(color = Color(0xFF243440))
-                        }
-                    }
-                }
-                if (status.isNotBlank()) {
-                    Text(status, color = Color(0xFFFF7777), modifier = Modifier.padding(12.dp))
-                }
-            }
-        } else {
-            val chat = selected!!
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier.fillMaxWidth().background(Panel).padding(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = { selected = null; messages = emptyList() }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Назад")
-                    }
-                    Avatar(chat.title)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(chat.title, fontWeight = FontWeight.Bold)
-                        Text("CART3R CHAT", color = TextMuted, fontSize = 11.sp)
-                    }
-                    IconButton(onClick = { status = "Звонки появятся в следующей версии" }) {
-                        Icon(Icons.Default.Call, contentDescription = "Звонок", tint = Blue)
-                    }
-                    IconButton(onClick = { status = "Настройки чата появятся позже" }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "Меню")
-                    }
-                }
-
-                LazyColumn(
-                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
-                    reverseLayout = false
-                ) {
-                    items(messages) { msg ->
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = if (msg.mine) Arrangement.End else Arrangement.Start
-                        ) {
-                            Column(
-                                Modifier.padding(vertical = 4.dp)
-                                    .widthIn(max = 300.dp)
-                                    .background(
-                                        if (msg.mine) Color(0xFF174D70) else Panel,
-                                        RoundedCornerShape(16.dp)
-                                    )
-                                    .padding(11.dp)
-                            ) {
-                                if (!msg.mine) {
-                                    Text(msg.sender, color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                                Text(msg.text, color = TextMain)
-                            }
-                        }
-                    }
-                }
-
-                if (status.isNotBlank()) {
-                    Text(status, color = Color(0xFFFF8888), modifier = Modifier.padding(horizontal = 12.dp))
-                }
-
-                Row(
-                    Modifier.fillMaxWidth().background(Panel).padding(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = messageText,
-                        onValueChange = { messageText = it },
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text("Сообщение...") },
-                        shape = RoundedCornerShape(24.dp),
-                        maxLines = 4
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    IconButton(
-                        onClick = {
-                            val text = messageText.trim()
-                            if (text.isNotEmpty()) {
-                                runTask {
-                                    withContext(Dispatchers.IO) {
-                                        Api.call(
-                                            "/api/conversations/${chat.id}/messages",
-                                            "POST",
-                                            token,
-                                            JSONObject().put("text", text)
-                                        )
-                                    }
-                                    messageText = ""
-                                    val result = withContext(Dispatchers.IO) {
-                                        Api.call("/api/conversations/${chat.id}/messages", token = token)
-                                    }
-                                    val arr = result.optJSONArray("messages") ?: JSONArray()
-                                    messages = (0 until arr.length()).mapNotNull { i ->
-                                        val item = arr.optJSONObject(i) ?: return@mapNotNull null
-                                        MessageItem(
-                                            item.optString("id"),
-                                            item.optString("displayName").ifBlank { item.optString("username") },
-                                            item.optString("text"),
-                                            item.optString("senderId") == currentUserId
-                                        )
-                                    }
-                                }
-                            }
-                        },
-                        enabled = messageText.isNotBlank()
-                    ) {
-                        Icon(Icons.Default.Send, contentDescription = "Отправить", tint = Blue)
+                        val user = result.getJSONObject("user")
+                        myId = user.getString("id")
+                        myName = user.optString("displayName", username)
+                        loadChats(token!!)
+                    } catch (e: Exception) {
+                        error = e.message ?: "Не удалось войти"
+                    } finally {
+                        busy = false
                     }
                 }
             }
-        }
+        )
+    } else if (selected == null) {
+        ChatListScreen(
+            name = myName,
+            chats = chats,
+            error = error,
+            onRefresh = { loadChats(token!!) },
+            onOpen = {
+                selected = it
+                messages = emptyList()
+                loadMessages(it)
+            },
+            onSearch = {
+                searchOpen = true
+                searchText = ""
+                foundUsers = emptyList()
+                error = ""
+            }
+        )
+    } else {
+        ConversationScreen(
+            chat = selected!!,
+            messages = messages,
+            myId = myId,
+            input = input,
+            error = error,
+            onInput = { input = it },
+            onBack = {
+                selected = null
+                input = ""
+                error = ""
+                loadChats(token!!)
+            },
+            onRefresh = { loadMessages(selected!!) },
+            onSend = {
+                val text = input.trim()
+                val chat = selected!!
+                if (text.isNotEmpty()) {
+                    input = ""
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                apiRequest(
+                                    "POST",
+                                    "/api/conversations/${chat.id}/messages",
+                                    token,
+                                    JSONObject().put("text", text)
+                                )
+                            }
+                            loadMessages(chat)
+                        } catch (e: Exception) {
+                            input = text
+                            error = e.message ?: "Не удалось отправить"
+                        }
+                    }
+                }
+            }
+        )
     }
-}
 
-private var currentUserId: String = ""
-
-@Composable
-private fun Avatar(label: String) {
-    Box(
-        Modifier.size(48.dp).background(Color(0xFF245A7C), CircleShape),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            label.take(1).uppercase().ifBlank { "C" },
-            color = Color.White,
-            fontWeight = FontWeight.Bold,
-            fontSize = 19.sp
+    if (searchOpen) {
+        AlertDialog(
+            onDismissRequest = { searchOpen = false },
+            containerColor = Header,
+            title = { Text("Новый чат", color = MainText, fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = searchText,
+                        onValueChange = { searchText = it },
+                        label = { Text("Username или имя") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = MainText,
+                            unfocusedTextColor = MainText,
+                            focusedBorderColor = Accent,
+                            unfocusedBorderColor = Muted
+                        )
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = {
+                        val q = searchText.trim()
+                        if (q.length >= 2) {
+                            scope.launch {
+                                try {
+                                    val result = withContext(Dispatchers.IO) {
+                                        apiRequest(
+                                            "GET",
+                                            "/api/users/search?q=${java.net.URLEncoder.encode(q, "UTF-8")}",
+                                            token
+                                        )
+                                    }
+                                    val array = result.optJSONArray("users") ?: JSONArray()
+                                    foundUsers = (0 until array.length()).map { i ->
+                                        val u = array.getJSONObject(i)
+                                        FoundUser(
+                                            u.optString("id"),
+                                            u.optString("username"),
+                                            u.optString("displayName")
+                                        )
+                                    }
+                                } catch (e: Exception) {
+                                    error = e.message ?: "Ошибка поиска"
+                                }
+                            }
+                        }
+                    }) {
+                        Text("ПОИСК", color = Accent)
+                    }
+                    foundUsers.forEach { user ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                scope.launch {
+                                    try {
+                                        val result = withContext(Dispatchers.IO) {
+                                            apiRequest(
+                                                "POST",
+                                                "/api/conversations",
+                                                token,
+                                                JSONObject()
+                                                    .put("type", "direct")
+                                                    .put("members", JSONArray().put(user.id))
+                                            )
+                                        }
+                                        val c = result.getJSONObject("conversation")
+                                        val chat = ChatItem(
+                                            c.getString("id"),
+                                            user.displayName.ifBlank { user.username }
+                                        )
+                                        searchOpen = false
+                                        selected = chat
+                                        messages = emptyList()
+                                        loadMessages(chat)
+                                    } catch (e: Exception) {
+                                        error = e.message ?: "Не удалось создать чат"
+                                    }
+                                }
+                            }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Avatar(user.displayName.ifBlank { user.username }, 44)
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(user.displayName, color = MainText, fontWeight = FontWeight.SemiBold)
+                                Text("@${user.username}", color = Muted, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    if (error.isNotBlank()) Text(error, color = Color(0xFFFF7777), fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { searchOpen = false }) {
+                    Text("ЗАКРЫТЬ", color = Accent)
+                }
+            }
         )
     }
 }
 
 @Composable
 private fun AuthScreen(
-    username: String,
-    onUsername: (String) -> Unit,
-    password: String,
-    onPassword: (String) -> Unit,
-    displayName: String,
-    onDisplayName: (String) -> Unit,
-    registering: Boolean,
-    onToggle: () -> Unit,
-    loading: Boolean,
-    status: String,
-    onSubmit: () -> Unit
+    registerMode: Boolean,
+    busy: Boolean,
+    error: String,
+    onModeChange: (Boolean) -> Unit,
+    onSubmit: (String, String, String) -> Unit
 ) {
+    var username by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+
     Column(
-        Modifier.fillMaxSize().background(Background).padding(24.dp),
+        Modifier.fillMaxSize().background(Bg).padding(28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Box(
-            Modifier.size(82.dp).background(Blue, RoundedCornerShape(26.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("C", color = Color.White, fontSize = 46.sp, fontWeight = FontWeight.Black)
-        }
-        Spacer(Modifier.height(18.dp))
-        Text("CART3R CHAT", fontSize = 27.sp, fontWeight = FontWeight.Black)
-        Text("ТВОЁ ОБЩЕНИЕ. ТВОИ ПРАВИЛА.", color = TextMuted, fontSize = 10.sp)
-        Spacer(Modifier.height(30.dp))
-
-        if (registering) {
-            OutlinedTextField(
-                value = displayName,
-                onValueChange = onDisplayName,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Имя") },
-                singleLine = true
-            )
+        Text("CART3R", color = Accent, fontSize = 34.sp, fontWeight = FontWeight.Black)
+        Text("MESSENGER", color = Muted, fontSize = 12.sp, letterSpacing = 4.sp)
+        Spacer(Modifier.height(32.dp))
+        Text(if (registerMode) "Создать аккаунт" else "С возвращением", color = MainText, fontSize = 23.sp)
+        Spacer(Modifier.height(20.dp))
+        AuthField(username, { username = it }, "Username")
+        if (registerMode) {
             Spacer(Modifier.height(10.dp))
+            AuthField(displayName, { displayName = it }, "Имя")
+        }
+        Spacer(Modifier.height(10.dp))
+        AuthField(password, { password = it }, "Пароль", true)
+        if (error.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Text(error, color = Color(0xFFFF7777), fontSize = 13.sp)
+        }
+        Spacer(Modifier.height(20.dp))
+        Button(
+            onClick = { onSubmit(username.trim(), displayName.trim(), password) },
+            enabled = !busy && username.isNotBlank() && password.length >= 8,
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Accent),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Text(if (busy) "Подождите..." else if (registerMode) "ЗАРЕГИСТРИРОВАТЬСЯ" else "ВОЙТИ")
+        }
+        TextButton(onClick = { onModeChange(!registerMode) }) {
+            Text(
+                if (registerMode) "Уже есть аккаунт? Войти" else "Нет аккаунта? Регистрация",
+                color = Accent
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthField(
+    value: String,
+    onValue: (String) -> Unit,
+    label: String,
+    password: Boolean = false
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValue,
+        label = { Text(label) },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+        keyboardOptions = if (password) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = MainText,
+            unfocusedTextColor = MainText,
+            focusedBorderColor = Accent,
+            unfocusedBorderColor = Muted,
+            focusedLabelColor = Accent
+        )
+    )
+}
+
+@Composable
+private fun ChatListScreen(
+    name: String,
+    chats: List<ChatItem>,
+    error: String,
+    onRefresh: () -> Unit,
+    onOpen: (ChatItem) -> Unit,
+    onSearch: () -> Unit
+) {
+    Scaffold(
+        containerColor = Bg,
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = onSearch,
+                containerColor = Accent,
+                contentColor = Color.White,
+                shape = CircleShape
+            ) {
+                Text("✎", fontSize = 27.sp)
+            }
+        }
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            Row(
+                Modifier.fillMaxWidth().background(Header).padding(horizontal = 18.dp, vertical = 17.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("☰", color = Muted, fontSize = 22.sp)
+                Spacer(Modifier.width(18.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("CART3R CHAT", color = MainText, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Text(name, color = Muted, fontSize = 12.sp)
+                }
+                TextButton(onClick = onRefresh) {
+                    Text("↻", color = Accent, fontSize = 24.sp)
+                }
+            }
+            if (error.isNotBlank()) {
+                Text(error, color = Color(0xFFFF7777), modifier = Modifier.padding(12.dp))
+            }
+            if (chats.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("✉", fontSize = 48.sp, color = Muted)
+                        Spacer(Modifier.height(8.dp))
+                        Text("Пока нет чатов", color = MainText, fontSize = 17.sp)
+                        Text("Нажми карандаш, чтобы начать общение", color = Muted, fontSize = 12.sp)
+                    }
+                }
+            } else {
+                LazyColumn {
+                    items(chats, key = { it.id }) { chat ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { onOpen(chat) }
+                                .padding(horizontal = 15.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Avatar(chat.title, 54)
+                            Spacer(Modifier.width(13.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(chat.title, color = MainText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(5.dp))
+                                Text(chat.preview, color = Muted, fontSize = 13.sp, maxLines = 1)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(chat.time, color = Muted, fontSize = 11.sp)
+                        }
+                        HorizontalDivider(color = Color(0xFF22303D), thickness = 0.5.dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationScreen(
+    chat: ChatItem,
+    messages: List<ChatMessage>,
+    myId: String,
+    input: String,
+    error: String,
+    onInput: (String) -> Unit,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onSend: () -> Unit
+) {
+    Column(Modifier.fillMaxSize().background(Bg)) {
+        Row(
+            Modifier.fillMaxWidth().background(Header).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "‹",
+                color = Accent,
+                fontSize = 34.sp,
+                modifier = Modifier.clickable { onBack() }.padding(horizontal = 8.dp)
+            )
+            Avatar(chat.title, 42)
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Text(chat.title, color = MainText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("был(а) недавно", color = Muted, fontSize = 11.sp)
+            }
+            TextButton(onClick = onRefresh) { Text("↻", color = Accent, fontSize = 22.sp) }
         }
 
-        OutlinedTextField(
-            value = username,
-            onValueChange = onUsername,
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Username") },
-            singleLine = true
-        )
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-            value = password,
-            onValueChange = onPassword,
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Пароль") },
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            singleLine = true
-        )
-        Spacer(Modifier.height(18.dp))
-        Button(
-            onClick = onSubmit,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-            enabled = !loading && username.isNotBlank() && password.length >= 8
+        if (error.isNotBlank()) {
+            Text(error, color = Color(0xFFFF7777), fontSize = 12.sp, modifier = Modifier.padding(8.dp))
+        }
+
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 9.dp),
+            reverseLayout = false,
+            contentPadding = PaddingValues(vertical = 12.dp)
         ) {
-            Text(if (loading) "Подождите..." else if (registering) "Создать аккаунт" else "Войти")
+            items(messages, key = { it.id }) { message ->
+                val mine = message.senderId == myId
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
+                ) {
+                    Column(
+                        Modifier.widthIn(max = 300.dp)
+                            .clip(
+                                RoundedCornerShape(
+                                    topStart = 16.dp, topEnd = 16.dp,
+                                    bottomStart = if (mine) 16.dp else 4.dp,
+                                    bottomEnd = if (mine) 4.dp else 16.dp
+                                )
+                            )
+                            .background(if (mine) Outgoing else Incoming)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(message.text, color = MainText, fontSize = 15.sp)
+                        Spacer(Modifier.height(3.dp))
+                        Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                            Text(message.time, color = Color(0xFFB4C7D8), fontSize = 10.sp)
+                            if (mine) {
+                                Spacer(Modifier.width(4.dp))
+                                Text("✓✓", color = Color(0xFF9CC7E8), fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
         }
-        TextButton(onClick = onToggle) {
-            Text(if (registering) "Уже есть аккаунт? Войти" else "Нет аккаунта? Регистрация")
+
+        Row(
+            Modifier.fillMaxWidth().background(Header).padding(horizontal = 9.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(22.dp)).background(Bg).padding(horizontal = 15.dp, vertical = 12.dp)
+            ) {
+                if (input.isEmpty()) Text("Сообщение...", color = Muted)
+                BasicTextField(
+                    value = input,
+                    onValueChange = onInput,
+                    modifier = Modifier.fillMaxWidth(),
+                    textStyle = TextStyle(color = MainText, fontSize = 15.sp),
+                    maxLines = 5
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier.size(45.dp).clip(CircleShape).background(Accent).clickable { onSend() },
+                contentAlignment = Alignment.Center
+            ) {
+                Text("➤", color = Color.White, fontSize = 21.sp)
+            }
         }
-        if (status.isNotBlank()) {
-            Text(status, color = Color(0xFFFF7777), fontSize = 13.sp)
-        }
+    }
+}
+
+@Composable
+private fun Avatar(title: String, size: Int) {
+    val colors = listOf(
+        Color(0xFF527DAA), Color(0xFF675A9C),
+        Color(0xFF3B8C85), Color(0xFF9A6A55),
+        Color(0xFF4775A0)
+    )
+    val index = (title.hashCode().toLong().let { kotlin.math.abs(it % colors.size) }).toInt()
+    Box(
+        Modifier.size(size.dp).clip(CircleShape).background(
+            Brush.linearGradient(listOf(colors[index], colors[(index + 2) % colors.size]))
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            title.trim().take(1).uppercase().ifBlank { "?" },
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = (size / 2.5).sp
+        )
     }
 }
